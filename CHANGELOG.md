@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A `+` in a query value is a space, as in any form-encoded query. It used to reach the backend as a literal plus
+  (`Tide+notes` sent on as `Tide%2Bnotes`), while the `{query:name}` scope check, which reads ASP.NET's
+  `Request.Query`, saw a space, so the value checked and the value forwarded differed. Keys and values are now form
+  decoded and sent on as `%20`. A client that sent `+` meaning a literal plus must send `%2B` (#19).
+
+### Documented
+
+- The README now states that a comma splits a query value into repeated parameters and that a synchronous route
+  answers 200 for any 2xx (#19).
+
 - Route selection checks specificity before method. A shorter route that names the request's `Method` no longer
   takes a request from a more specific route with no `Method`: before, `GET v1/admin/brand/acme/icon/logo.svg` went
   to a `GET v1/admin/brand/{brand}` route, rewritten to the wrong upstream, instead of to the method-agnostic

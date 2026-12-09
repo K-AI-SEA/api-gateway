@@ -207,7 +207,16 @@ Any other parameter, `customerId` included, is the caller's and passes through a
 admin is looking at). `gateway:overwriteBrandQueryParam: false` lets the caller's `brand` through too, for an
 admin gateway whose routes authorize the brand themselves (`brand-r:{path:brand}`).
 
-Successful responses are streamed back with their `Content-Type` and `Content-Disposition`.
+Query values are read with form decoding, as ASP.NET's `Request.Query` reads them: `+` is a space, `%2B` a plus, and the
+value is sent on re-encoded with that meaning (`Tide+notes` arrives as `Tide%20notes`). So the value a `{query:name}`
+check sees is the value the backend binds. A value with a comma is split into repeated parameters (Swagger's
+non-exploded array style, for a `string[]` binder): `?ids=1,2` arrives as `ids=1&ids=2`, each trimmed. A free-text
+value can therefore not carry a comma through the query; send it in the body.
+
+Successful responses are streamed back with their `Content-Type` and `Content-Disposition`. A synchronous route
+answers **200 for any 2xx**: a backend's `201`, `202` or `204` reaches the caller as `200` (an async route and the
+scheduler's poll route keep the status, where `202` means "still running"). A client must not tell outcomes apart by
+the 2xx code behind a synchronous route.
 
 ### Merged OpenAPI document
 

@@ -23,8 +23,8 @@ internal static class QueryStrings
             foreach (var pair in pairs)
             {
                 var kvp = pair.Split('=', 2);
-                var key = Uri.UnescapeDataString(kvp[0]);
-                var value = kvp.Length > 1 ? Uri.UnescapeDataString(kvp[1]) : null;
+                var key = FormDecode(kvp[0]);
+                var value = kvp.Length > 1 ? FormDecode(kvp[1]) : null;
 
                 if (value != null && value.Contains(','))
                 {
@@ -58,6 +58,11 @@ internal static class QueryStrings
 
         return [.. queryString];
     }
+
+    // Form decoding, as ASP.NET's own Request.Query (and so the {query:name} scope check) reads the query: a "+" is a
+    // space, "%2B" a plus. Uri.UnescapeDataString alone kept "+" and AddQueryParams then sent it on as "%2B", so a
+    // client's "Tide+notes" reached the service as "Tide+notes" while the scope check had seen "Tide notes".
+    internal static string FormDecode(string raw) => Uri.UnescapeDataString(raw.Replace('+', ' '));
 
     internal static string AddQueryParams(string url, (string paramName, string? paramValue)[] queryParams)
     {
