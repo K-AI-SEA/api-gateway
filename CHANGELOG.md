@@ -8,6 +8,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Route selection checks specificity before method. A shorter route that names the request's `Method` no longer
+  takes a request from a more specific route with no `Method`: before, `GET v1/admin/brand/acme/icon/logo.svg` went
+  to a `GET v1/admin/brand/{brand}` route, rewritten to the wrong upstream, instead of to the method-agnostic
+  `v1/admin/brand/{brand}/icon/{name}` route. `Method` now only breaks ties between equally specific routes; a
+  request no matching route accepts is still rejected with 400. Check a route table for requests that relied on
+  the old order: a shorter route naming a method that a deeper method-agnostic route shadows now loses them.
+
 - A write whose body is over 30 KB no longer fails with a 500 when the root filesystem is read-only (as
   Kubernetes runs the gateway with `readOnlyRootFilesystem`). The body was spilled to a temp file by
   request buffering; it is now read once into memory, and copied once instead of twice.

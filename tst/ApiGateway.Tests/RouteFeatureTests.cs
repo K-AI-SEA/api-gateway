@@ -137,10 +137,35 @@ public class RouteFeatureTests
         Assert.Equal("\"4\"", context.Response.Headers.ETag.ToString());
     }
 
+    // A shorter route naming GET used to take this from the more specific method-agnostic route (lode's admin icon preview).
+    [Fact]
+    public async Task A_get_reaches_the_more_specific_method_agnostic_route()
+    {
+        string? forwarded = null;
+        var (logic, _, _) = Build(new()
+        {
+            ["EndPoints:asset"] = "http://asset:8080/",
+            ["proxyConfig:0:ProxyName"] = "svc",
+            ["proxyConfig:0:ApiUrl"] = "v1/admin/brand/{brand}",
+            ["proxyConfig:0:ProxyUrl"] = "v1/brand/{brand}",
+            ["proxyConfig:0:Method"] = "GET",
+            ["proxyConfig:1:ProxyName"] = "asset",
+            ["proxyConfig:1:ApiUrl"] = "v1/admin/brand/{brand}/icon/{iconName}",
+            ["proxyConfig:1:ProxyUrl"] = "v1/brand/{brand}/icon/{iconName}",
+        }, new StubHandler(r => { forwarded = r.RequestUri!.ToString(); return new HttpResponseMessage(HttpStatusCode.OK); }));
+        var context = new DefaultHttpContext();
+        context.Request.Method = "GET";
+        context.Request.Path = "/v1/admin/brand/acme/icon/mainIcon.svg";
+
+        await logic.ProcessCall(context.Request, "v1/admin/brand/acme/icon/mainIcon.svg");
+
+        Assert.StartsWith("http://asset:8080/v1/brand/acme/icon/mainIcon.svg", forwarded);
+    }
+
     private static (HttpMessageLogic, Proxy, ProxyConfig[]) Build(Dictionary<string, string?> route, HttpMessageHandler? handler = null, GatewayOptions? gatewayOptions = null)
     {
         route["EndPoints:svc"] = "http://svc:8080/";
-        route["proxyConfig:0:ProxyName"] = "svc";
+        route.TryAdd("proxyConfig:0:ProxyName", "svc");
         var config = new ConfigurationBuilder().AddInMemoryCollection(route).Build();
         var options = Options.Create(gatewayOptions ?? new GatewayOptions());
         var proxy = new Proxy(new EndpointDirectory(config, options, new DnsEndpointResolver(), NullLoggerFactory.Instance), new Clients(handler ?? new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))));
@@ -150,7 +175,8 @@ public class RouteFeatureTests
 
     private sealed class Clients(HttpMessageHandler handler) : IHttpClientFactory
     {
-        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false) { BaseAddress = new Uri("http://svc:8080/") };
+        // No BaseAddress: Proxy fills it from EndPoints, as in production, so each route reaches its own upstream.
+        public HttpClient CreateClient(string name) => new(handler, disposeHandler: false);
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
