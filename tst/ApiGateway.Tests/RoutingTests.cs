@@ -32,6 +32,40 @@ public class RoutingTests
         Assert.Equal("v1/me/{x}/withdraw/balance", ranked[0]);
     }
 
+    private sealed record Route(string ApiUrl, string? Method);
+
+    private static readonly Route BrandGet = new("v1/admin/brand/{brand}", "GET");
+    private static readonly Route BrandPut = new("v1/admin/brand/{brand}", "PUT");
+    private static readonly Route IconAnyMethod = new("v1/admin/brand/{brand}/icon/{iconName}", null);
+
+    private static Route? Select(string path, string method, params Route[] routes) =>
+        HttpMessageLogic.SelectForMethod(HttpMessageLogic.RankMatches(path, routes, r => r.ApiUrl), method, r => r.ApiUrl, r => r.Method);
+
+    [Theory]
+    [InlineData("GET")]
+    [InlineData("POST")]
+    public void A_more_specific_method_agnostic_route_beats_a_shorter_route_naming_the_method(string method)
+        => Assert.Same(IconAnyMethod, Select("/v1/admin/brand/acme/icon/mainIcon.svg", method, BrandGet, BrandPut, IconAnyMethod));
+
+    [Fact]
+    public void At_the_same_specificity_a_route_naming_the_method_beats_a_method_agnostic_one()
+    {
+        var any = new Route("v1/admin/brand/{brand}", null);
+        Assert.Same(BrandGet, Select("/v1/admin/brand/acme", "GET", any, BrandGet));
+        Assert.Same(any, Select("/v1/admin/brand/acme", "POST", any, BrandGet));
+    }
+
+    [Fact]
+    public void A_less_specific_route_is_used_when_no_more_specific_one_accepts_the_method()
+    {
+        var iconPostOnly = new Route("v1/admin/brand/{brand}/icon/{iconName}", "POST");
+        Assert.Same(BrandGet, Select("/v1/admin/brand/acme/icon/mainIcon.svg", "GET", BrandGet, iconPostOnly));
+    }
+
+    [Fact]
+    public void No_route_accepting_the_method_selects_nothing()
+        => Assert.Null(Select("/v1/admin/brand/acme", "DELETE", BrandGet, BrandPut));
+
     [Fact]
     public void RewriteUrl_substitutes_path_parameters()
     {

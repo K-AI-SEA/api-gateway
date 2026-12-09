@@ -135,9 +135,9 @@ public class HttpMessageLogic
             return Results.NotFound("not found");
         }
 
-        // Prefer an entry whose Method matches the request; fall back to method-agnostic entries.
-        var configEntry = pathMatches.FirstOrDefault(c => c.Method != null && string.Equals(c.Method, request.Method, StringComparison.OrdinalIgnoreCase))
-            ?? pathMatches.FirstOrDefault(c => c.Method == null);
+        // Specificity first, then method: a shorter route with a matching Method must not take a request a
+        // more specific method-agnostic route was written for.
+        var configEntry = SelectForMethod(pathMatches, request.Method, c => c.ApiUrl, c => c.Method);
 
         if (configEntry == null)
         {
@@ -774,6 +774,45 @@ public class HttpMessageLogic
         [.. entries.Where(e => PathMatchesTemplate(requestPath, template(e)))
             .OrderByDescending(e => template(e).Count(ch => ch == '/'))
             .ThenByDescending(e => LiteralMask(template(e)), StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Picks the route for <paramref name="method"/> from <paramref name="ranked"/> (as <see cref="RankMatches{T}"/>
+    /// orders them), one specificity level at a time: within the most specific level that has any route accepting the
+    /// method, a route naming that method beats a method-agnostic one. A less specific route is reached only when no
+    /// more specific one accepts the method, so <c>GET v1/admin/brand/{brand}</c> no longer takes
+    /// <c>GET v1/admin/brand/acme/icon/logo.svg</c> from a method-agnostic <c>v1/admin/brand/{brand}/icon/{name}</c>.
+    /// Null when no route accepts the method.
+    /// </summary>
+    public static T? SelectForMethod<T>(IReadOnlyList<T> ranked, string method, Func<T, string> template, Func<T, string?> methodOf)
+        where T : class
+    {
+        for (var start = 0; start < ranked.Count;)
+        {
+            var level = Specificity(template(ranked[start]));
+            var end = start;
+            while (end < ranked.Count && Specificity(template(ranked[end])) == level)
+                end++;
+
+            T? agnostic = null;
+            for (var i = start; i < end; i++)
+            {
+                var routeMethod = methodOf(ranked[i]);
+                if (routeMethod == null)
+                    agnostic ??= ranked[i];
+                else if (string.Equals(routeMethod, method, StringComparison.OrdinalIgnoreCase))
+                    return ranked[i];
+            }
+
+            if (agnostic != null)
+                return agnostic;
+            start = end;
+        }
+
+        return null;
+    }
+
+    private static (int Depth, string Literals) Specificity(string apiUrlTemplate) =>
+        (apiUrlTemplate.Count(ch => ch == '/'), LiteralMask(apiUrlTemplate));
 
     /// <summary>'1' per literal segment, '0' per {param}; ordinal-descending puts literals first.</summary>
     private static string LiteralMask(string apiUrlTemplate) =>

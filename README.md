@@ -174,6 +174,11 @@ A minimal route table:
 ```
 
 `ApiUrl` matches as a prefix and `{param}` segments are wildcards, carried across to `ProxyUrl`.
+When several routes match, the most specific wins: more segments first, then a literal segment over a `{param}`
+at the first place they differ, so file order never matters. `Method` only decides between routes that are
+equally specific (a route naming the request's method beats one with no `Method`); a less specific route is
+used only when no more specific one accepts the method. So `v1/admin/brand/{brand}` with `"Method": "GET"`
+does not take `GET v1/admin/brand/acme/icon/logo.svg` from a method-agnostic `v1/admin/brand/{brand}/icon/{name}`.
 `ProxyUrl` may also use `{userId}` and `{brand}`, filled from the identity headers (a `{brand}` path
 parameter in `ApiUrl` takes precedence).
 
