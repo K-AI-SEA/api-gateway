@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -135,6 +136,67 @@ public class RouteFeatureTests
         await logic.ProcessCall(context.Request, "v2/templates");
 
         Assert.Equal("\"4\"", context.Response.Headers.ETag.ToString());
+    }
+
+    [Fact]
+    public async Task A_compressed_response_keeps_its_content_encoding()
+    {
+        var compressed = Brotli("{\"a\":1}");
+        var (logic, _, _) = Build(new()
+        {
+            ["proxyConfig:0:ApiUrl"] = "v2/rules",
+            ["proxyConfig:0:ProxyUrl"] = "v2/rules",
+        }, new StubHandler(_ => Compressed(HttpStatusCode.OK, compressed)));
+        var context = new DefaultHttpContext { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
+        context.Request.Method = "GET";
+        context.Request.Path = "/v2/rules";
+        context.Response.Body = new MemoryStream();
+
+        var result = await logic.ProcessCall(context.Request, "v2/rules");
+        await result.ExecuteAsync(context);
+
+        Assert.Equal("br", context.Response.Headers.ContentEncoding.ToString());
+        Assert.Equal("Accept-Encoding", context.Response.Headers.Vary.ToString());
+        Assert.Equal(compressed, ((MemoryStream)context.Response.Body).ToArray());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "data")]
+    [InlineData(HttpStatusCode.BadRequest, null)]
+    public async Task A_body_the_gateway_reads_is_decompressed_first(HttpStatusCode status, string? responsePath)
+    {
+        var (logic, _, _) = Build(new()
+        {
+            ["proxyConfig:0:ApiUrl"] = "v2/rules",
+            ["proxyConfig:0:ProxyUrl"] = "v2/rules",
+            ["proxyConfig:0:ResponsePath"] = responsePath,
+        }, new StubHandler(_ => Compressed(status, Brotli("{\"code\":\"Nope\",\"data\":{\"code\":\"Nope\"}}"))));
+        var context = new DefaultHttpContext { RequestServices = new ServiceCollection().AddLogging().BuildServiceProvider() };
+        context.Request.Method = "GET";
+        context.Request.Path = "/v2/rules";
+        context.Response.Body = new MemoryStream();
+
+        var result = await logic.ProcessCall(context.Request, "v2/rules");
+        await result.ExecuteAsync(context);
+
+        Assert.Empty(context.Response.Headers.ContentEncoding.ToString());
+        Assert.Contains("\"code\":\"Nope\"", System.Text.Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
+    }
+
+    private static byte[] Brotli(string text)
+    {
+        using var output = new MemoryStream();
+        using (var brotli = new System.IO.Compression.BrotliStream(output, System.IO.Compression.CompressionMode.Compress))
+            brotli.Write(System.Text.Encoding.UTF8.GetBytes(text));
+        return output.ToArray();
+    }
+
+    private static HttpResponseMessage Compressed(HttpStatusCode status, byte[] body)
+    {
+        var response = new HttpResponseMessage(status) { Content = new ByteArrayContent(body) };
+        response.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        response.Content.Headers.ContentEncoding.Add("br");
+        return response;
     }
 
     // A shorter route naming GET used to take this from the more specific method-agnostic route (lode's admin icon preview).
