@@ -8,6 +8,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A compressed downstream response keeps its `Content-Encoding` (and adds `Vary: Accept-Encoding`). The caller's
+  `Accept-Encoding` was already forwarded, so the backend compressed, and the gateway relayed the bytes without
+  saying so: clients could not read the body. Error bodies and `ResponsePath` routes, which the gateway reads
+  itself, are now decompressed first.
+
 - A `+` in a query value is a space, as in any form-encoded query. It used to reach the backend as a literal plus
   (`Tide+notes` sent on as `Tide%2Bnotes`), while the `{query:name}` scope check, which reads ASP.NET's
   `Request.Query`, saw a space, so the value checked and the value forwarded differed. Keys and values are now form

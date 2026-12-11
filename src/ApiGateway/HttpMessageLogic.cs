@@ -1,5 +1,7 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 
 using Microsoft.AspNetCore.Http;
@@ -243,7 +245,7 @@ public class HttpMessageLogic
             if (!string.IsNullOrEmpty(configEntry.ResponsePath))
             {
                 // This branch has to buffer: it reshapes the body, so it needs all of it.
-                var bodyBytes = await response.Content.ReadAsByteArrayAsync(ct);
+                var bodyBytes = await ReadDecodedBytes(response, ct);
                 using var docResponse = JsonDocument.Parse(bodyBytes);
                 if (docResponse.RootElement.TryGetProperty(configEntry.ResponsePath, out var subElement))
                 {
@@ -252,6 +254,13 @@ public class HttpMessageLogic
                     return Results.Json(subElement.Clone(), GatewayJson.IgnoreDefault);
                 }
                 return Results.Bytes(bodyBytes, contentType);
+            }
+
+            // The bytes are relayed as received, so the caller needs to know how they are encoded.
+            if (response.Content.Headers.ContentEncoding.Count > 0)
+            {
+                request.HttpContext.Response.Headers.ContentEncoding = string.Join(", ", response.Content.Headers.ContentEncoding);
+                request.HttpContext.Response.Headers.Append("Vary", "Accept-Encoding");
             }
 
             var stream = Results.Stream(await response.Content.ReadAsStreamAsync(ct), contentType);
@@ -447,7 +456,7 @@ public class HttpMessageLogic
     private async Task<IResult> ErrorResult(HttpResponseMessage response, ProxyConfig configEntry, string? path, string contentType, CancellationToken ct)
     {
         var status = (int)response.StatusCode;
-        var body = await response.Content.ReadAsStringAsync(ct);
+        var body = Encoding.UTF8.GetString(await ReadDecodedBytes(response, ct));
 
         if (status < 400 || (status < 500 && HasErrorCode(body)))
             return Results.Content(body, contentType, statusCode: status);
@@ -455,6 +464,27 @@ public class HttpMessageLogic
         logger.LogWarning("Downstream {ProxyName} returned {Status} for {Path}, replaced with the standard error: {Body}",
             configEntry.ProxyName, status, path, body);
         return StandardError(status);
+    }
+
+    /// <summary>The body with its <c>Content-Encoding</c> undone, for the paths that read it instead of relaying it.</summary>
+    private static async Task<byte[]> ReadDecodedBytes(HttpResponseMessage response, CancellationToken ct)
+    {
+        Stream body = await response.Content.ReadAsStreamAsync(ct);
+        // Encodings are listed in the order they were applied.
+        foreach (var encoding in response.Content.Headers.ContentEncoding.Reverse())
+        {
+            body = encoding.ToLowerInvariant() switch
+            {
+                "br" => new BrotliStream(body, CompressionMode.Decompress),
+                "gzip" => new GZipStream(body, CompressionMode.Decompress),
+                "deflate" => new ZLibStream(body, CompressionMode.Decompress),
+                _ => body,
+            };
+        }
+
+        using var decoded = new MemoryStream();
+        await body.CopyToAsync(decoded, ct);
+        return decoded.ToArray();
     }
 
     private static bool HasErrorCode(string body)
