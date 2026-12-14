@@ -58,6 +58,15 @@ public sealed class GatewayOptions
 public sealed class GatewayWebSocketOptions
 {
     /// <summary>
+    /// Most WebSockets this instance holds at once over all routes, handshakes in progress included. A handshake above
+    /// it is answered 503 without calling the downstream.
+    /// </summary>
+    public int MaxConnections { get; init; } = 1000;
+
+    /// <summary>How long the downstream may take to connect and answer the handshake before the caller gets a 504.</summary>
+    public int HandshakeTimeoutSeconds { get; init; } = 30;
+
+    /// <summary>
     /// On shutdown each open socket is dropped at a random moment within this many seconds. Keep it below the host's
     /// shutdown timeout (30 by default), after which whatever is still open is dropped at once.
     /// </summary>

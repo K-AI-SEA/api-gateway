@@ -14,6 +14,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace ApiGateway.Tests;
 
@@ -212,6 +213,157 @@ public sealed class WebSocketTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.MethodNotAllowed, socket.HttpStatusCode);
         Assert.Empty(seen);
     }
+
+    [Fact]
+    public async Task A_downstream_that_does_not_answer_the_handshake_is_a_504()
+    {
+        using var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        var gateway = await Gateway(new() { ["gateway:webSocket:handshakeTimeoutSeconds"] = "1" }, $"http://{silent.LocalEndpoint}/");
+
+        var refusal = await Refused(gateway, "v1/ws/echo");
+
+        Assert.Equal(504, refusal.Status);
+        Assert.Equal("Http5xx", JsonDocument.Parse(refusal.Body).RootElement.GetProperty("code").GetString());
+    }
+
+    [Theory]
+    [InlineData("Content-Length: 5\r\n", "hello")]
+    [InlineData("Transfer-Encoding: chunked\r\n", "5\r\nhello\r\n0\r\n\r\n")]
+    public async Task A_handshake_with_a_body_is_proxied_as_a_plain_request(string header, string body)
+    {
+        using var caller = await RawCaller.Open(await Gateway(), "v1/ws/echo", extraHeaders: header, body: body);
+
+        Assert.StartsWith("HTTP/1.1 200", caller.ResponseHead);
+        var headers = Assert.Single(seen).Headers;
+        Assert.DoesNotContain("Upgrade", headers.Keys);
+        Assert.DoesNotContain("Content-Length", headers.Keys);
+        Assert.DoesNotContain("Transfer-Encoding", headers.Keys);
+    }
+
+    [Fact]
+    public async Task Duplicate_headers_are_left_to_the_downstream_to_judge_as_over_http()
+    {
+        var gateway = await Gateway();
+        const string duplicates = "Sec-WebSocket-Key: AAAAAAAAAAAAAAAAAAAAAA==\r\nSec-WebSocket-Version: 8\r\nUpgrade: h2c, websocket\r\n"
+            + "Connection: close, userid\r\nuserid: u2\r\nauth-claim-scopes: admin\r\n";
+
+        using var overSocket = await RawCaller.Open(gateway, "v1/ws/echo", extraHeaders: duplicates);
+        using var overHttp = await RawCaller.Open(gateway, "v1/plain/echo", extraHeaders: duplicates);
+
+        // ASP.NET Core does not accept two keys, so this downstream sees no handshake; what matters is that it was asked.
+        Assert.StartsWith("HTTP/1.1 200", overSocket.ResponseHead);
+        var (socketSeen, httpSeen) = (seen.First().Headers, seen.Last().Headers);
+        Assert.Equal("Upgrade", socketSeen["Connection"]);
+        Assert.Equal("websocket", socketSeen["Upgrade"]);
+        Assert.Equal("dGhlIHNhbXBsZSBub25jZQ==, AAAAAAAAAAAAAAAAAAAAAA==", string.Join(", ", socketSeen["Sec-WebSocket-Key"].Split(',', StringSplitOptions.TrimEntries)));
+        Assert.Equal("u1,u2", socketSeen["userid"]);
+        foreach (var name in (string[])["userid", "auth-claim-scopes", "brand", "Sec-WebSocket-Key", "Sec-WebSocket-Version"])
+            Assert.Equal(httpSeen[name], socketSeen[name]);
+    }
+
+    // ---- Connection cap ----
+
+    [Fact]
+    public async Task Simultaneous_handshakes_open_exactly_as_many_sockets_as_the_cap()
+    {
+        var gateway = await Gateway(new() { ["gateway:webSocket:maxConnections"] = "5" });
+        var sockets = Enumerable.Range(0, 40).Select(_ => new ClientWebSocket()).ToArray();
+        try
+        {
+            var statuses = await Task.WhenAll(sockets.Select(async socket =>
+            {
+                socket.Options.CollectHttpResponseDetails = true;
+                try { await Connect(socket, gateway, "v1/ws/echo"); }
+                catch (WebSocketException) { }
+                return socket.HttpStatusCode;
+            }));
+
+            Assert.Equal(5, statuses.Count(s => s == HttpStatusCode.SwitchingProtocols));
+            Assert.Equal(35, statuses.Count(s => s == HttpStatusCode.ServiceUnavailable));
+            Assert.Equal(5, seen.Count);
+        }
+        finally
+        {
+            foreach (var socket in sockets)
+                socket.Dispose();
+        }
+    }
+
+    [Theory]
+    [InlineData("v1/ws/refuse/401")]
+    [InlineData("v1/ws/close")]
+    [InlineData("v1/ws/abort")]
+    [InlineData("v1/ws/echo", "close")]
+    [InlineData("v1/ws/echo", "abort")]
+    [InlineData("v1/ws/echo", "idle")]
+    public async Task A_socket_gives_its_place_back_however_it_ends(string path, string? ending = null)
+    {
+        var gateway = await Gateway(new()
+        {
+            ["gateway:webSocket:maxConnections"] = "1",
+            ["proxyConfig:0:WebSocket:IdleTimeoutSeconds"] = ending == "idle" ? "1" : "60",
+        });
+
+        // Twice: a place given back twice would let two sockets in at the end.
+        for (var i = 0; i < 2; i++)
+        {
+            var socket = new ClientWebSocket();
+            try
+            {
+                await Connect(socket, gateway, path);
+                if (ending == "close")
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, null, Ct);
+                else if (ending == "abort")
+                    socket.Abort();
+                else
+                    while (socket.State == WebSocketState.Open)
+                        await socket.ReceiveAsync(new byte[100], Ct);
+            }
+            catch (WebSocketException) { }
+            // A caller that leaves a close unanswered still holds its socket.
+            socket.Dispose();
+            await PlaceIsFree(gateway);
+        }
+
+        using var last = new ClientWebSocket();
+        await Connect(last, gateway, "v1/ws/echo");
+        Assert.Equal(503, (await Refused(gateway, "v1/ws/echo")).Status);
+    }
+
+    [Fact]
+    public async Task A_failed_handshake_gives_its_place_back()
+    {
+        var cap = new Dictionary<string, string?> { ["gateway:webSocket:maxConnections"] = "1", ["gateway:webSocket:handshakeTimeoutSeconds"] = "3" };
+
+        var unreachable = await Gateway(cap, "http://127.0.0.1:1/");
+        Assert.Equal(502, (await Refused(unreachable, "v1/ws/echo")).Status);
+        Assert.Equal(502, (await Refused(unreachable, "v1/ws/echo")).Status);
+
+        using var silent = new TcpListener(IPAddress.Loopback, 0);
+        silent.Start();
+        var unanswered = await Gateway(cap, $"http://{silent.LocalEndpoint}/");
+        var first = Refused(unanswered, "v1/ws/echo");
+        using (await silent.AcceptTcpClientAsync(Ct))
+        {
+            // A handshake in progress counts.
+            Assert.Equal(503, (await Refused(unanswered, "v1/ws/echo")).Status);
+            Assert.Equal(504, (await first).Status);
+        }
+
+        // A caller that leaves during the handshake.
+        using (var leaving = new ClientWebSocket())
+        {
+            var connecting = Connect(leaving, unanswered, "v1/ws/echo");
+            using var accepted = await silent.AcceptTcpClientAsync(Ct);
+            leaving.Abort();
+            await Assert.ThrowsAnyAsync<Exception>(() => connecting);
+            await Until(async () => (await Refused(unanswered, "v1/ws/echo")).Status == 504);
+        }
+    }
+
+    private async Task PlaceIsFree(GatewayUnderTest gateway) =>
+        await Until(async () => (await Refused(gateway, "v1/ws/refuse/401")).Status == 401);
 
     // ---- Ending ----
 
@@ -488,6 +640,23 @@ public sealed class WebSocketTests : IAsyncLifetime
         Assert.Null(HttpMessageLogic.LoadProxyConfig(config)[0].WebSocket);
     }
 
+    [Theory]
+    [InlineData("""{ "WebSocket": {} }""", "", true)]
+    [InlineData("""{ "WebSocket": {}, "AllScopesPredicate": [ "a" ] }""", "", false)]
+    [InlineData("""{ "WebSocket": {} }""", "\"globalRequiredScopes\": [ \"a\" ],", false)]
+    [InlineData("""{ "ProxyUrl": "v1/x" }""", "", false)]
+    public void A_socket_route_anyone_may_open_is_warned_about(string route, string global, bool warned)
+    {
+        var json = $$"""{ {{global}} "proxyConfig": [ {{route.Insert(1, " \"ApiUrl\": \"v1/ws\", ")}} ] }""";
+        var config = new ConfigurationBuilder().AddJsonStream(new MemoryStream(Encoding.UTF8.GetBytes(json))).Build();
+        var log = new LogCollector();
+
+        using var loggers = LoggerFactory.Create(b => b.AddProvider(log));
+        using var routes = new RouteTableProvider(config, Options.Create(new GatewayOptions()), loggers);
+
+        Assert.Equal(warned, log.Lines.Any(l => l.Contains("'v1/ws' has no scope predicate")));
+    }
+
     // ---- Plumbing ----
 
     private sealed record GatewayUnderTest(WebApplication App)
@@ -585,11 +754,16 @@ public sealed class WebSocketTests : IAsyncLifetime
         return all.ToArray();
     }
 
-    private static async Task Until(Func<bool> condition)
+    private static Task Until(Func<bool> condition) => Until(() => Task.FromResult(condition()));
+
+    private static async Task Until(Func<Task<bool>> condition)
     {
-        for (var i = 0; i < 100 && !condition(); i++)
+        var waited = Stopwatch.StartNew();
+        while (!await condition())
+        {
+            Assert.True(waited.Elapsed < TimeSpan.FromSeconds(20), "the condition was not met in time");
             await Task.Delay(50, Ct);
-        Assert.True(condition());
+        }
     }
 
     private async Task Downstream(HttpContext context)
@@ -669,7 +843,8 @@ public sealed class WebSocketTests : IAsyncLifetime
         public required string ResponseHead { get; init; }
         public NetworkStream Stream => Client.GetStream();
 
-        public static async Task<RawCaller> Open(GatewayUnderTest gateway, string path, string upgrade = "websocket")
+        public static async Task<RawCaller> Open(GatewayUnderTest gateway, string path, string upgrade = "websocket",
+            string extraHeaders = "", string body = "")
         {
             var url = new Uri(gateway.Http);
             var client = new TcpClient();
@@ -677,7 +852,7 @@ public sealed class WebSocketTests : IAsyncLifetime
             var request = new StringBuilder($"GET /{path} HTTP/1.1\r\nHost: {url.Authority}\r\nConnection: keep-alive, Upgrade\r\nUpgrade: {upgrade}\r\n");
             request.Append("Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n");
             Identity((name, value) => request.Append($"{name}: {value}\r\n"));
-            await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes(request + "\r\n"), Ct);
+            await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"{request}{extraHeaders}\r\n{body}"), Ct);
             return new RawCaller { Client = client, ResponseHead = await ReadHead(client.GetStream()) };
         }
 

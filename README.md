@@ -394,13 +394,22 @@ tell `null` from `{}`, so `null` turns it on too.
 **Handshake.** Matching, authorization, the rewrite, the `userId`/`brand` query overwrite and the header copy run exactly
 as for an HTTP request, so the backend gets the same identity headers. Only then is the handshake sent on, and only a
 `101` from the backend upgrades the caller's connection. Everything else is an ordinary HTTP answer: `403` for a missing
-scope, `502` for an unreachable backend, `504` for one that does not answer within 30 seconds, `503` while the gateway
-shuts down, and a backend's own refusal through the usual [error mapping](#errors). A redirect is not followed. Other
-requests on the route are proxied as usual.
+scope, `502` for an unreachable backend, `504` for one that does not answer within
+`gateway:webSocket:handshakeTimeoutSeconds` (default 30), `503` above the connection cap or while the gateway shuts down,
+and a backend's own refusal through the usual [error mapping](#errors). A redirect is not followed. Other requests on the
+route are proxied as usual, and so is a handshake that carries a body: no socket opens, and the body is dropped as for
+any GET.
+
+**Connection cap.** One gateway instance holds at most `gateway:webSocket:maxConnections` sockets (default 1000) over all
+routes, counting handshakes in progress. Above it a handshake gets `503` and the backend is not called. Each socket takes
+two connections and some buffers, so raise the cap together with the instance's memory and open-file limits. It is not a
+limit per caller: one caller can use it up, so limit callers in the proxy in front or in the backend.
 
 **Messages.** The gateway copies bytes and does not read frames. The subprotocol, extensions such as compression, pings
 and the close handshake are agreed between the caller and the backend, and the gateway has no message size limit. A side
-that does not read slows the other down; nothing is queued beyond small fixed buffers.
+that does not read slows the other down; nothing is queued beyond small fixed buffers. A caller that reads slowly but
+steadily is not idle, so it keeps its socket, and holds its backend back, for up to `MaxLifetimeSeconds`; a backend that
+cannot wait must drop such a caller itself.
 
 **Ending.** When the backend closes, everything it sent is delivered first. When the caller disconnects, the backend has
 up to 5 seconds to finish before its connection is closed. A timeout, or a side that disappears, drops the connection
@@ -413,13 +422,17 @@ host's 30 second shutdown timeout and the pod's termination grace period.
 open sockets until they end, at most `MaxLifetimeSeconds`. Browsers do not apply CORS to WebSockets: if the edge proxy
 accepts cookies, the edge or the backend must check `Origin`, which is passed on.
 
+Do not put tokens in the query. The gateway's own log lines leave it out, but ASP.NET Core's request log prints it when
+`Logging:LogLevel:Microsoft.AspNetCore` is at `Information` (the image sets `Warning`), and proxies commonly log it too.
+
 **The proxy in front** must allow the upgrade and must not time the request out (in Envoy, an `upgrade_configs` entry for
 `websocket`, and `timeout: 0s` on the route). It must speak HTTP/1.1 to the gateway: a WebSocket over HTTP/2 (RFC 8441
 extended CONNECT) is refused with `405`.
 
 Load-time rules (a violation fails startup; on a reload the previous table keeps serving): `WebSocket` must be an object
 within the limits above, and the route cannot also set `Cache`, `Translate`, `Async`, `ResponsePath` or a `Method` other
-than `GET`.
+than `GET`. A `WebSocket` route with no scope predicate (`globalRequiredScopes` count) loads, with a warning in the log:
+anyone who can reach it can open sockets.
 
 ## Errors
 
@@ -442,7 +455,7 @@ variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_AT
 endpoint set the exporters stay inert and the container runs normally. Health probes are excluded
 from traces. An open WebSocket is counted in `gateway.websocket.active` and, when it ends, in `gateway.websocket.duration`, by
 `route` and `reason` (`downstream-closed`, `caller-closed`, `caller-aborted`, `downstream-aborted`, `idle-timeout`,
-`max-lifetime`, `shutdown`); it is left out of `http.server.request.duration`, and its trace span lasts as long as the socket.
+`max-lifetime`, `shutdown`, or `error` for a fault in the gateway); it is left out of `http.server.request.duration`, and its trace span lasts as long as the socket.
 Opening and closing are logged with the path, never the query. `/health/live`, `/health/ready` and a bare `/health` (same as ready) are mapped ahead of the catch-all route.
 
 ## Tests

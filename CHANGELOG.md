@@ -11,8 +11,10 @@ All notable changes to this project are documented here. The format follows
 - Optional per-route `WebSocket` (`IdleTimeoutSeconds`, `MaxLifetimeSeconds`): a WebSocket handshake is passed through
   to the backend once the route's scope predicates pass, and bytes are then relayed both ways unread. A route without
   it still forwards a handshake as a plain GET, so no existing route changes. Load-time rules: an object, no
-  `Cache`/`Translate`/`Async`/`ResponsePath`, no `Method` other than GET. New settings: `gateway:webSocket:drainSeconds`
-  (default 10). New metrics: `gateway.websocket.active` and `gateway.websocket.duration`.
+  `Cache`/`Translate`/`Async`/`ResponsePath`, no `Method` other than GET; a route with no scope predicate logs a
+  warning. New settings under `gateway:webSocket`: `maxConnections` (default 1000 per instance, 503 above it),
+  `handshakeTimeoutSeconds` (30) and `drainSeconds` (10). New metrics: `gateway.websocket.active` and
+  `gateway.websocket.duration`.
 
 ### Fixed
 

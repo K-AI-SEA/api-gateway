@@ -39,6 +39,7 @@ public sealed class RouteTableProvider : IDisposable
         // Built eagerly so invalid configuration fails at startup rather than on the first request.
         _current = HttpMessageLogic.LoadProxyConfig(configuration);
         _logger.LogInformation("Route table loaded with {RouteCount} routes", _current.Length);
+        WarnOfOpenWebSocketRoutes(_current);
 
         // Primary signal: the file providers backing IConfiguration watch their files, so an edit to
         // the mounted route file rebuilds within seconds.
@@ -81,6 +82,7 @@ public sealed class RouteTableProvider : IDisposable
                 _logger.LogInformation("Route table reloaded: {Previous} -> {Current} routes", previous.Length, next.Length);
             else
                 _logger.LogInformation("Route table reloaded with {RouteCount} routes", next.Length);
+            WarnOfOpenWebSocketRoutes(next);
         }
         catch (Exception ex)
         {
@@ -91,6 +93,13 @@ public sealed class RouteTableProvider : IDisposable
         {
             Interlocked.Exchange(ref _rebuilding, 0);
         }
+    }
+
+    /// <summary>Allowed, for public data, but anyone who reaches such a route can hold sockets open.</summary>
+    private void WarnOfOpenWebSocketRoutes(ProxyConfig[] routes)
+    {
+        foreach (var route in routes.Where(r => r.WebSocket != null && !r.HasPredicates))
+            _logger.LogWarning("WebSocket route '{ApiUrl}' has no scope predicate: any caller can open sockets on it", route.ApiUrl);
     }
 
     /// <summary>
