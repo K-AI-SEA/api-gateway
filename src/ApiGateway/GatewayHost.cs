@@ -135,6 +135,7 @@ public static class GatewayHost
             {
                 m.AddAspNetCoreInstrumentation();
                 m.AddHttpClientInstrumentation();
+                m.AddMeter(WebSocketForwarder.MeterName);
                 if (enabled)
                     m.AddOtlpExporter();
             });

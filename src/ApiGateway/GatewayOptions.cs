@@ -49,6 +49,19 @@ public sealed class GatewayOptions
 
     /// <summary>Settings for <see cref="ProxyConfig.Async"/> routes.</summary>
     public GatewayAsyncOptions Async { get; init; } = new();
+
+    /// <summary>Settings for <see cref="ProxyConfig.WebSocket"/> routes.</summary>
+    public GatewayWebSocketOptions WebSocket { get; init; } = new();
+}
+
+/// <summary>Settings for <see cref="ProxyConfig.WebSocket"/> routes, bound from <c>gateway:webSocket</c>.</summary>
+public sealed class GatewayWebSocketOptions
+{
+    /// <summary>
+    /// On shutdown each open socket is dropped at a random moment within this many seconds. Keep it below the host's
+    /// shutdown timeout (30 by default), after which whatever is still open is dropped at once.
+    /// </summary>
+    public int DrainSeconds { get; init; } = 10;
 }
 
 /// <summary>Settings for <see cref="ProxyConfig.Async"/> routes, bound from <c>gateway:async</c>.</summary>

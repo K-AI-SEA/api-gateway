@@ -8,9 +8,11 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.Extensions.Primitives;
+using Microsoft.Net.Http.Headers;
 
 namespace ApiGateway;
 
@@ -47,6 +49,7 @@ public class HttpMessageLogic
     {
         var routes = BindProxyConfig(configuration);
         ValidateAsyncRoutes(routes, configuration);
+        ValidateWebSocketRoutes(routes, configuration);
         return routes;
     }
 
@@ -61,6 +64,11 @@ public class HttpMessageLogic
             if (raw[i].Async is null && configuration.GetSection($"proxyConfig:{i}").GetChildren()
                     .Any(c => c.Key.Equals(nameof(ProxyConfig.Async), StringComparison.OrdinalIgnoreCase)))
                 raw[i] = raw[i] with { Async = new AsyncConfig() };
+
+            // Same for "WebSocket": {}.
+            if (raw[i].WebSocket is null && configuration.GetSection($"proxyConfig:{i}").GetChildren()
+                    .Any(c => c.Key.Equals(nameof(ProxyConfig.WebSocket), StringComparison.OrdinalIgnoreCase)))
+                raw[i] = raw[i] with { WebSocket = new WebSocketConfig() };
         }
         var globalRequired = configuration.GetSection("globalRequiredScopes").Get<string[]>();
 
@@ -110,6 +118,41 @@ public class HttpMessageLogic
                 Fail($"TimeoutSeconds must be 1-{maxTimeout} (gateway:async:maxTimeoutSeconds, which mirrors the scheduler's limit)");
             if (a.ResultTtlSeconds is < 1 or > AsyncConfig.MaxResultTtlSeconds)
                 Fail($"ResultTtlSeconds must be 1-{AsyncConfig.MaxResultTtlSeconds}");
+        }
+
+        if (errors.Count > 0)
+            throw new InvalidOperationException(string.Join("; ", errors));
+    }
+
+    /// <summary>Load-time rules for <see cref="ProxyConfig.WebSocket"/> routes; a violation fails the load, as for Async.</summary>
+    private static void ValidateWebSocketRoutes(ProxyConfig[] routes, IConfiguration configuration)
+    {
+        var errors = new List<string>();
+
+        for (var i = 0; i < routes.Length; i++)
+        {
+            var route = routes[i];
+            if (route.WebSocket is not { } ws)
+                continue;
+            void Fail(string why) => errors.Add($"WebSocket route '{route.ApiUrl}' {why}");
+
+            // A scalar binds to nothing but is present, so "WebSocket": false would otherwise turn it on.
+            if (!string.IsNullOrEmpty(configuration[$"proxyConfig:{i}:{nameof(ProxyConfig.WebSocket)}"]))
+                Fail("must be an object such as {}; leave it out to turn it off");
+            if (route.Method != null && !HttpMethods.IsGet(route.Method.ToUpperInvariant()))
+                Fail("cannot set a Method other than GET (a handshake is a GET)");
+            if (route.Cache != null)
+                Fail("cannot also set Cache");
+            if (route.Translate)
+                Fail("cannot also set Translate");
+            if (route.Async != null)
+                Fail("cannot also set Async");
+            if (!string.IsNullOrEmpty(route.ResponsePath))
+                Fail("cannot also set ResponsePath");
+            if (ws.IdleTimeoutSeconds is < 1 or > WebSocketConfig.LifetimeCeilingSeconds)
+                Fail($"IdleTimeoutSeconds must be 1-{WebSocketConfig.LifetimeCeilingSeconds}");
+            if (ws.MaxLifetimeSeconds is < 1 or > WebSocketConfig.LifetimeCeilingSeconds)
+                Fail($"MaxLifetimeSeconds must be 1-{WebSocketConfig.LifetimeCeilingSeconds}");
         }
 
         if (errors.Count > 0)
@@ -190,6 +233,9 @@ public class HttpMessageLogic
 
         var newRequest = await CopyRequest(request, url, headers);
 
+        if (configEntry.WebSocket is { } webSocketConfig && WebSocketForwarder.IsHandshake(request))
+            return await ProcessWebSocketCall(request, configEntry, webSocketConfig, newRequest, ct);
+
         // ResponseHeadersRead: return as soon as the status and headers arrive instead of buffering
         // the whole body first. Without it the Results.Stream path below is not streaming at all —
         // it copies an already fully-buffered body, so a large payload is held in memory in full and
@@ -210,6 +256,25 @@ public class HttpMessageLogic
         }
 
         return await RelayResponse(request, response, configEntry, ct);
+    }
+
+    /// <summary>
+    /// A handshake on a <see cref="ProxyConfig.WebSocket"/> route. Everything up to here, authorization included, ran
+    /// as for any request; a refusal by the downstream is relayed as any response is.
+    /// </summary>
+    private Task<IResult> ProcessWebSocketCall(HttpRequest request, ProxyConfig configEntry, WebSocketConfig webSocketConfig,
+        HttpRequestMessage handshake, CancellationToken ct)
+    {
+        var endpointUrl = proxy.GetEndpointUrl(configEntry.ProxyName)
+            ?? throw new InvalidOperationException($"No EndPoint registered for ProxyName '{configEntry.ProxyName}'");
+        var forwarder = request.HttpContext.RequestServices.GetRequiredService<WebSocketForwarder>();
+        return forwarder.ForwardAsync(request.HttpContext, configEntry, webSocketConfig, endpointUrl, handshake, refusal =>
+        {
+            // Tells a caller that was refused for its protocol version which one to use.
+            if (refusal.Headers.TryGetValues(HeaderNames.SecWebSocketVersion, out var versions))
+                request.HttpContext.Response.Headers.SecWebSocketVersion = versions.ToArray();
+            return RelayResponse(request, refusal, configEntry, ct);
+        });
     }
 
     /// <summary>

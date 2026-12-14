@@ -27,6 +27,8 @@ public static class GatewayExtensions
             .Bind(configuration.GetSection(GatewayOptions.SectionName))
             .Validate(o => GatewayOpenApiOptions.TryParseVersion(o.OpenApi.OutputVersion, out _),
                 $"{GatewayOptions.SectionName}:openApi:outputVersion must be one of 3.0, 3.1 or 3.2.")
+            .Validate(o => o.WebSocket.DrainSeconds is >= 0 and <= 3600,
+                $"{GatewayOptions.SectionName}:webSocket:drainSeconds must be 0-3600.")
             .ValidateOnStart();
         services.AddOpenApi("v1", o => o.AddDocumentTransformer<OpenApiMerger>());
         // The merged document is emitted in the configured version (default 3.1). Validation above has
@@ -44,6 +46,17 @@ public static class GatewayExtensions
         services.AddSingleton<Proxy>();
         services.AddSingleton<RouteTableProvider>();
         services.AddSingleton<HttpMessageLogic>();
+        services.AddSingleton<WebSocketForwarder>();
+        services.AddHttpClient(WebSocketForwarder.HttpClientName, c => c.Timeout = WebSocketForwarder.HandshakeTimeout)
+            // A redirect is a refusal, and a cookie set for one caller must not be sent for the next.
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+            {
+                AllowAutoRedirect = false,
+                UseCookies = false,
+                PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            })
+            // Replacing the handler would dispose it under open sockets; PooledConnectionLifetime picks up DNS changes.
+            .SetHandlerLifetime(Timeout.InfiniteTimeSpan);
         return services;
     }
 

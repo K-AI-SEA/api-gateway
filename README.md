@@ -26,6 +26,7 @@ What it does:
 - **Caches** — routes opt in and are proxied via [http-rediscache](https://github.com/bklooste/http-rediscache).
 - **Runs slow calls async** — routes opt in and are handed to [async-scheduler](https://github.com/bklooste/async-scheduler);
   the client waits a bounded time or polls a handle.
+- **Passes WebSockets through** — routes opt in; the handshake is authorized like any request, then bytes flow both ways.
 - **Merges OpenAPI** — pulls each backend's document (OpenAPI 3.0, 3.1 or 3.2) and presents one combined
   spec under the client-facing paths, served at `/swagger/v1/swagger.json` in the configured version.
 - **Reloads live** — edit the mounted route file (or ConfigMap) and routing changes within seconds,
@@ -369,6 +370,57 @@ Responses from an `Async` route and from routes to the `scheduler` endpoint keep
 `202` must stay distinguishable from the answer). Other routes still answer `200` for any 2xx. `Retry-After` from any
 downstream now reaches the client.
 
+## WebSockets
+
+A route with `WebSocket` passes a WebSocket through to its backend. It is off by default: on any other route a
+handshake is forwarded as the plain GET it also is, without its `Upgrade` header, and no socket opens.
+
+```jsonc
+{
+  "ProxyName": "prices", "ApiUrl": "v1/prices/ws", "ProxyUrl": "v1/stream",
+  "AnyScopesPredicate": [ "prices-r" ],
+  "WebSocket": { "IdleTimeoutSeconds": 300, "MaxLifetimeSeconds": 86400 }
+}
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `IdleTimeoutSeconds` | 300 | The socket is dropped when no byte has passed either way for this long (1-604800). Pings count, so a backend that pings more often keeps a quiet socket open. |
+| `MaxLifetimeSeconds` | 86400 | The socket is dropped at this age, however busy (1-604800). |
+
+`"WebSocket": {}` turns it on with both defaults. To turn it off, leave the field out: .NET configuration cannot
+tell `null` from `{}`, so `null` turns it on too.
+
+**Handshake.** Matching, authorization, the rewrite, the `userId`/`brand` query overwrite and the header copy run exactly
+as for an HTTP request, so the backend gets the same identity headers. Only then is the handshake sent on, and only a
+`101` from the backend upgrades the caller's connection. Everything else is an ordinary HTTP answer: `403` for a missing
+scope, `502` for an unreachable backend, `504` for one that does not answer within 30 seconds, `503` while the gateway
+shuts down, and a backend's own refusal through the usual [error mapping](#errors). A redirect is not followed. Other
+requests on the route are proxied as usual.
+
+**Messages.** The gateway copies bytes and does not read frames. The subprotocol, extensions such as compression, pings
+and the close handshake are agreed between the caller and the backend, and the gateway has no message size limit. A side
+that does not read slows the other down; nothing is queued beyond small fixed buffers.
+
+**Ending.** When the backend closes, everything it sent is delivered first. When the caller disconnects, the backend has
+up to 5 seconds to finish before its connection is closed. A timeout, or a side that disappears, drops the connection
+without a close frame (clients report code 1006), so clients must reconnect on that. A backend that wants to end sockets
+itself with a close frame should do so before `MaxLifetimeSeconds`. On shutdown each socket is dropped at a random moment
+within `gateway:webSocket:drainSeconds` (default 10), so that clients do not all reconnect at once; keep it below the
+host's 30 second shutdown timeout and the pod's termination grace period.
+
+**Security.** Scopes are checked once, at the handshake. A caller that loses a scope, or a route that is removed, keeps its
+open sockets until they end, at most `MaxLifetimeSeconds`. Browsers do not apply CORS to WebSockets: if the edge proxy
+accepts cookies, the edge or the backend must check `Origin`, which is passed on.
+
+**The proxy in front** must allow the upgrade and must not time the request out (in Envoy, an `upgrade_configs` entry for
+`websocket`, and `timeout: 0s` on the route). It must speak HTTP/1.1 to the gateway: a WebSocket over HTTP/2 (RFC 8441
+extended CONNECT) is refused with `405`.
+
+Load-time rules (a violation fails startup; on a reload the previous table keeps serving): `WebSocket` must be an object
+within the limits above, and the route cannot also set `Cache`, `Translate`, `Async`, `ResponsePath` or a `Method` other
+than `GET`.
+
 ## Errors
 
 A downstream error reaches the caller only when it carries an error key: a 4xx
@@ -388,7 +440,10 @@ replaced with a standard body the client can still translate:
 Traces, metrics and logs are exported over OTLP, configured entirely by the standard environment
 variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`). With no
 endpoint set the exporters stay inert and the container runs normally. Health probes are excluded
-from traces. `/health/live`, `/health/ready` and a bare `/health` (same as ready) are mapped ahead of the catch-all route.
+from traces. An open WebSocket is counted in `gateway.websocket.active` and, when it ends, in `gateway.websocket.duration`, by
+`route` and `reason` (`downstream-closed`, `caller-closed`, `caller-aborted`, `downstream-aborted`, `idle-timeout`,
+`max-lifetime`, `shutdown`); it is left out of `http.server.request.duration`, and its trace span lasts as long as the socket.
+Opening and closing are logged with the path, never the query. `/health/live`, `/health/ready` and a bare `/health` (same as ready) are mapped ahead of the catch-all route.
 
 ## Tests
 
