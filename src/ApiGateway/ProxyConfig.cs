@@ -56,6 +56,14 @@ public record ProxyConfig
     /// </summary>
     public AsyncConfig? Async { get; init; }
 
+    /// <summary>
+    /// When set, a WebSocket handshake on this route is passed through to the downstream once the scope predicates
+    /// pass; other requests are proxied as usual. Off by default: without it a handshake is forwarded as a plain GET.
+    /// Cannot be combined with <see cref="Cache"/>, <see cref="Translate"/>, <see cref="Async"/> or
+    /// <see cref="ResponsePath"/>, nor with a <see cref="Method"/> other than GET. See <see cref="WebSocketConfig"/>.
+    /// </summary>
+    public WebSocketConfig? WebSocket { get; init; }
+
     // ---- Precomputed at load time by HttpMessageLogic.LoadProxyConfig ----
     //
     // These are derived, not bound from configuration. They exist so the per-request path can skip
@@ -128,6 +136,25 @@ public record AsyncConfig
 
     /// <summary>How long the scheduler keeps the result for the client to read.</summary>
     public int ResultTtlSeconds { get; init; } = 3600;
+}
+
+/// <summary>A <see cref="ProxyConfig.WebSocket"/> route's limits. Reaching one drops the connection without a close frame.</summary>
+public record WebSocketConfig
+{
+    /// <summary>Longest <see cref="MaxLifetimeSeconds"/> (and so <see cref="IdleTimeoutSeconds"/>) a route may set: 7 days.</summary>
+    public const int LifetimeCeilingSeconds = 7 * 86400;
+
+    /// <summary>
+    /// The socket is dropped when no byte has passed in either direction for this long. Pings and pongs count, so a
+    /// downstream that pings more often than this keeps a quiet socket open.
+    /// </summary>
+    public int IdleTimeoutSeconds { get; init; } = 300;
+
+    /// <summary>
+    /// The socket is dropped at this age, however busy. Scopes are checked at the handshake only, so this is also
+    /// the longest a caller keeps a socket after losing them.
+    /// </summary>
+    public int MaxLifetimeSeconds { get; init; } = 86400;
 }
 
 /// <summary>
