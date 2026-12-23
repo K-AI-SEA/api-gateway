@@ -1,0 +1,35 @@
+[package]
+name = "api-gateway"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+arc-swap = "1"
+brotli = "8"
+bytes = "1"
+flate2 = "1"
+futures-util = "0.3"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "aws-lc-rs", "native-tokio", "tls12"] }
+hyper-util = { version = "0.1", features = ["tokio", "client-legacy", "server", "server-graceful", "http1"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde_json = { version = "1", features = ["preserve_order", "arbitrary_precision"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "signal", "io-util", "sync"] }
+opentelemetry = { version = "0.33", features = ["metrics", "trace", "logs"] }
+opentelemetry-appender-tracing = "0.33"
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "metrics", "trace", "logs"] }
+opentelemetry_sdk = { version = "0.33", features = ["metrics", "trace", "logs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+
+[dev-dependencies]
+tokio = { version = "1", features = ["fs"] }

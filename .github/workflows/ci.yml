@@ -75,6 +75,19 @@ jobs:
         if: failure()
         run: docker compose -f tst/ApiGateway.Tests/test.compose.yml logs
 
+  # The Rust port: lint, tests, and the same calls through it and the .NET image built from this commit.
+  rust:
+    runs-on: ${{ github.event.pull_request.head.repo.fork && 'ubuntu-latest' || 'ci-org' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test and compare with the .NET gateway
+        run: src-rs/parity.sh
+      - name: Build the Rust image
+        run: docker build -t "api-gateway-rs:$GITHUB_RUN_ID" src-rs
+      - name: Cleanup
+        if: always()
+        run: docker rmi "api-gateway-rs:$GITHUB_RUN_ID" api-gateway-reference 2>/dev/null || true
+
   publish:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
