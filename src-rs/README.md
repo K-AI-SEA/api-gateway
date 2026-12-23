@@ -24,7 +24,6 @@ against an image, and `GATEWAY_BIN` replaces the binary under test in `parity.rs
 
 | Case | .NET | Rust |
 |---|---|---|
-| A downstream sends `Set-Cookie` | Not relayed; kept in the HTTP client's cookie store | Not relayed; not stored |
 | `%3F` or `%23` in a path | Drops everything after it, including the query | Keeps it in the path |
 | `..` in a path, encoded or not | Resolved by the server | Resolved before matching, to the same effect |
 | A repeated identity header | Joined with commas | 400 |

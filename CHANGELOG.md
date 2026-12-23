@@ -18,6 +18,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- The gateway no longer keeps a cookie store for downstream calls. A `Set-Cookie` from a downstream is not sent back
+  on later requests; the caller's own `Cookie` header is forwarded as before.
 - A compressed downstream response keeps its `Content-Encoding` (and adds `Vary: Accept-Encoding`). The caller's
   `Accept-Encoding` was already forwarded, so the backend compressed, and the gateway relayed the bytes without
   saying so: clients could not read the body. Error bodies and `ResponsePath` routes, which the gateway reads
