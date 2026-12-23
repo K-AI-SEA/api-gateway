@@ -188,6 +188,14 @@ pub fn serving(method: &str, path: &str, headers: &HeaderMap) -> Call {
     call
 }
 
+/// Names the request's span by the route it matched: the template, never the caller's path.
+pub fn routed(method: &str, api_url: &str) {
+    let route = format!("/{}", api_url.trim_start_matches('/'));
+    let context = Context::current();
+    context.span().update_name(format!("{method} {route}"));
+    context.span().set_attribute(KeyValue::new("http.route", route));
+}
+
 pub fn calling(method: &str, host: &str, headers: &mut HeaderMap) -> Call {
     let attributes = vec![
         KeyValue::new("http.request.method", method.to_string()),

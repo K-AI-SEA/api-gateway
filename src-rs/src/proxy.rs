@@ -354,7 +354,10 @@ pub async fn handle(gateway: Arc<Gateway>, mut request: Request<Incoming>, path:
 
     let method = request.method().clone();
     let route = match routes::select(&table.routes, &path, method.as_str()) {
-        Selected::Route(route) => route,
+        Selected::Route(route) => {
+            telemetry::routed(method.as_str(), &route.api_url);
+            route
+        }
         Selected::NoPath => {
             tracing::warn!("No config entry found for path {path}");
             return json_response(StatusCode::NOT_FOUND, &json!("not found"));
