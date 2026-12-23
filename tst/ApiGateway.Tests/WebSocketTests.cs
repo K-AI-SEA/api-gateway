@@ -507,10 +507,14 @@ public sealed class WebSocketTests : IAsyncLifetime
             accepted.Client.Shutdown(SocketShutdown.Send);
         }, Ct);
 
-        await Task.Delay(1500, Ct);
-        var stalledAt = Interlocked.Read(ref sent);
-        await Task.Delay(500, Ct);
-        Assert.Equal(stalledAt, Interlocked.Read(ref sent));
+        // Wait until the sender stops, however long the buffers take to fill on a busy machine.
+        var stalledAt = 0L;
+        await Until(async () =>
+        {
+            stalledAt = Interlocked.Read(ref sent);
+            await Task.Delay(1000, Ct);
+            return stalledAt > 0 && stalledAt == Interlocked.Read(ref sent);
+        });
         Assert.True(stalledAt < total, "the downstream was never held back");
 
         long received = 0;
