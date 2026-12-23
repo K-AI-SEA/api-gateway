@@ -325,7 +325,7 @@ pub async fn run_async(
 }
 
 /// `Prefer: wait=N`, capped at what the gateway will hold a connection for.
-fn preferred_wait(values: &[String]) -> Option<i64> {
+pub fn preferred_wait(values: &[String]) -> Option<i64> {
     values.iter().flat_map(|v| v.split([',', ';'])).find_map(|preference| {
         let (name, value) = preference.split_once('=')?;
         let value = value.trim().trim_matches('"');

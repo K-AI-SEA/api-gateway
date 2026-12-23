@@ -20,4 +20,7 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/src" -w /src -e CARGO_HOME=/src
     cargo test --release --locked
     cargo test --release --locked --test parity --no-run 2>&1 | sed -n "s/.*(\(target\/release\/.*parity[^)]*\)).*/\1/p" > target/parity-path
   '
+# The reference image mounts its route file. Keep that in the checkout: a CI runner's Docker may not see /tmp.
+mkdir -p target/tmp
+export TMPDIR="$PWD/target/tmp"
 GATEWAY_BIN="$PWD/target/release/api-gateway" GATEWAY_IMAGE="$image" "./$(cat target/parity-path)" reference --nocapture
