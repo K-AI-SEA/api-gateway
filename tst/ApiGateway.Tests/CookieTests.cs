@@ -26,6 +26,9 @@ public class CookieTests
         });
         await downstream.StartAsync(Ct);
 
+        // The compose stack mounts a route file that would override these routes.
+        var routeFile = Environment.GetEnvironmentVariable("GATEWAY_ROUTE_FILE");
+        Environment.SetEnvironmentVariable("GATEWAY_ROUTE_FILE", "/nonexistent/routes.json");
         await using var gateway = GatewayHost.Build([
             "--urls=http://127.0.0.1:0",
             "--Logging:LogLevel:Default=None",
@@ -34,6 +37,7 @@ public class CookieTests
             "--proxyConfig:0:ApiUrl=v1/a",
             "--proxyConfig:0:ProxyUrl=v1/a",
         ]);
+        Environment.SetEnvironmentVariable("GATEWAY_ROUTE_FILE", routeFile);
         await gateway.StartAsync(Ct);
         using var caller = new HttpClient(new SocketsHttpHandler { UseCookies = false }) { BaseAddress = new Uri(Address(gateway)) };
 
