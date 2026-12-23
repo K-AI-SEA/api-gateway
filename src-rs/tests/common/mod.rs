@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 
 pub const SCOPES: &str = "auth-claim-scopes";
 
@@ -180,4 +180,12 @@ async fn ready(port: u16) -> bool {
         Ok::<_, std::io::Error>(reply.ends_with(b"200"))
     };
     matches!(tokio::time::timeout(Duration::from_secs(2), ask).await, Ok(Ok(true)))
+}
+
+/// A port that refuses connections for as long as the socket is held: bound, never listening.
+pub fn refusing_port() -> (TcpSocket, u16) {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    (socket, port)
 }

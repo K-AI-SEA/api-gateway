@@ -6,10 +6,10 @@ mod common;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Running, SCOPES, free_port, send, start};
+use common::{Running, SCOPES, refusing_port, send, start};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::mpsc;
 use tokio::time::timeout;
 
@@ -22,6 +22,8 @@ struct Downstream {
     seen: Arc<Mutex<Vec<String>>>,
     /// Bytes each opened socket had received when it ended.
     ended: mpsc::UnboundedReceiver<Vec<u8>>,
+    /// Where nothing answers.
+    refusing: (TcpSocket, u16),
 }
 
 async fn read_head(stream: &mut TcpStream) -> Option<String> {
@@ -113,7 +115,12 @@ async fn downstream() -> Downstream {
             tokio::spawn(answer(stream, shared.clone(), send_ended.clone()));
         }
     });
-    Downstream { port, seen, ended }
+    Downstream {
+        port,
+        seen,
+        ended,
+        refusing: refusing_port(),
+    }
 }
 
 /// A gateway with a socket route `v1/ws` carrying `route`, and `gateway` as its options.
@@ -121,7 +128,7 @@ async fn gateway(downstream: &Downstream, route: Value, gateway: Value) -> Runni
     let mut entry = json!({ "ProxyName": "up", "ApiUrl": "v1/ws", "ProxyUrl": "ws", "AnyScopesPredicate": ["a"], "WebSocket": {} });
     entry.as_object_mut().unwrap().extend(route.as_object().unwrap().clone());
     let table = json!({
-        "EndPoints": { "up": format!("http://127.0.0.1:{}/", downstream.port), "down": format!("http://127.0.0.1:{}/", free_port()) },
+        "EndPoints": { "up": format!("http://127.0.0.1:{}/", downstream.port), "down": format!("http://127.0.0.1:{}/", downstream.refusing.1) },
         "gateway": gateway,
         "proxyConfig": [
             entry,

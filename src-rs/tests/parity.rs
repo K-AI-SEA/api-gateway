@@ -10,14 +10,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
-use common::{Answer, Running, SCOPES, free_port, send, start};
+use common::{Answer, Running, SCOPES, refusing_port, send, start};
 use http_body_util::{BodyExt, Full};
 use hyper::service::service_fn;
 use hyper::{Request, Response, body::Incoming};
 use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
@@ -119,6 +119,8 @@ async fn upstream_reply(mut request: Request<Incoming>, seen: Seen) -> Result<Re
 struct Upstream {
     port: u16,
     seen: Seen,
+    /// Where nothing answers.
+    refusing: (TcpSocket, u16),
 }
 
 async fn upstream() -> Upstream {
@@ -138,18 +140,22 @@ async fn upstream() -> Upstream {
             });
         }
     });
-    Upstream { port, seen }
+    Upstream {
+        port,
+        seen,
+        refusing: refusing_port(),
+    }
 }
 
-fn routes(upstream: u16) -> Value {
-    let base = format!("http://127.0.0.1:{upstream}/api/");
+fn routes(upstream: &Upstream) -> Value {
+    let base = format!("http://127.0.0.1:{}/api/", upstream.port);
     let route = |api: &str, proxy: &str, extra: Value| {
         let mut out = json!({ "ProxyName": "up", "ApiUrl": api, "ProxyUrl": proxy });
         out.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         out
     };
     json!({
-        "EndPoints": { "up": base, "cache": base, "translate": base, "scheduler": base, "down": format!("http://127.0.0.1:{}/", free_port()) },
+        "EndPoints": { "up": base, "cache": base, "translate": base, "scheduler": base, "down": format!("http://127.0.0.1:{}/", upstream.refusing.1) },
         "proxyConfig": [
             route("v1/open", "v1/open", json!({})),
             route("v1/pets", "v1/pets", json!({})),
@@ -329,7 +335,7 @@ async fn outcomes(gateway: &Running, upstream: &Upstream) -> Vec<(String, Answer
 async fn matches_the_reference_image() {
     let Ok(image) = std::env::var("GATEWAY_IMAGE") else { return };
     let upstream = upstream().await;
-    let table = routes(upstream.port);
+    let table = routes(&upstream);
     let reference = start(&table, Some(&image)).await;
     let subject = start(&table, None).await;
     let expected = outcomes(&reference, &upstream).await;
@@ -370,7 +376,7 @@ async fn matches_the_reference_image() {
 #[tokio::test]
 async fn scopes_are_enforced() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     let status = async |path, scopes| send(gateway.port, "GET", path, &[(SCOPES, scopes)], "").await.status;
     assert_eq!(status("/v1/any", "x").await, 403);
     assert_eq!(status("/v1/any", "b").await, 200);
@@ -385,7 +391,7 @@ async fn scopes_are_enforced() {
 #[tokio::test]
 async fn an_encoded_question_mark_stays_in_the_path() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     send(gateway.port, "GET", "/v1/open/%3F%23?q=1", &[], "").await;
     assert_eq!(upstream.seen.lock().unwrap()[0]["target"], "/api/v1/open/%3F%23?q=1");
 }
@@ -393,7 +399,7 @@ async fn an_encoded_question_mark_stays_in_the_path() {
 #[tokio::test]
 async fn a_downstream_cookie_is_not_stored() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     send(gateway.port, "GET", "/v1/s/201", &[], "").await;
     send(gateway.port, "GET", "/v1/open", &[], "").await;
     let seen = upstream.seen.lock().unwrap();
@@ -403,7 +409,7 @@ async fn a_downstream_cookie_is_not_stored() {
 #[tokio::test]
 async fn dot_segments_are_resolved_before_matching() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     for path in ["/v1/open/../any", "/v1/open/%2e%2e/any", "/v1/open/%2E./any"] {
         assert_eq!(send(gateway.port, "GET", path, &[], "").await.status, 403, "{path}");
     }
@@ -412,7 +418,7 @@ async fn dot_segments_are_resolved_before_matching() {
 #[tokio::test]
 async fn a_repeated_identity_header_is_refused() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     let headers = [(SCOPES, "a"), (SCOPES, "b")];
     assert_eq!(send(gateway.port, "GET", "/v1/any", &headers, "").await.status, 400);
     assert!(upstream.seen.lock().unwrap().is_empty());
@@ -421,7 +427,7 @@ async fn a_repeated_identity_header_is_refused() {
 #[tokio::test]
 async fn the_route_file_reloads_and_a_broken_one_is_ignored() {
     let upstream = upstream().await;
-    let mut table = routes(upstream.port);
+    let mut table = routes(&upstream);
     let gateway = start(&table, None).await;
     let file = gateway.dir.join("routes.json");
     let status = async || send(gateway.port, "GET", "/v1/added", &[], "").await.status;
@@ -443,7 +449,7 @@ async fn the_route_file_reloads_and_a_broken_one_is_ignored() {
 #[tokio::test]
 async fn openapi_documents_are_merged_under_public_paths() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     let answer = send(gateway.port, "GET", "/swagger/v1/swagger.json", &[], "").await;
     let document: Value = serde_json::from_str(&answer.body).unwrap();
     let parameter = &document["paths"]["/v1/pets"]["get"]["parameters"][0];
@@ -468,7 +474,7 @@ async fn handshake(port: u16, scopes: &str) -> (TcpStream, String) {
 #[tokio::test]
 async fn a_websocket_passes_bytes_both_ways_only_with_the_scope() {
     let upstream = upstream().await;
-    let gateway = start(&routes(upstream.port), None).await;
+    let gateway = start(&routes(&upstream), None).await;
     assert!(handshake(gateway.port, "x").await.1.starts_with("HTTP/1.1 403"));
 
     let (mut socket, head) = handshake(gateway.port, "a").await;
