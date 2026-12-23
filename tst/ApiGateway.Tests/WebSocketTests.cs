@@ -184,7 +184,8 @@ public sealed class WebSocketTests : IAsyncLifetime
     [Fact]
     public async Task An_unreachable_downstream_is_a_502()
     {
-        var refusal = await Refused(await Gateway(downstreamUrl: "http://127.0.0.1:1/"), "v1/ws/echo");
+        using var refusing = new RefusingEndpoint();
+        var refusal = await Refused(await Gateway(downstreamUrl: refusing.Url), "v1/ws/echo");
 
         Assert.Equal(502, refusal.Status);
         Assert.DoesNotContain("127.0.0.1", refusal.Body);
@@ -336,7 +337,8 @@ public sealed class WebSocketTests : IAsyncLifetime
     {
         var cap = new Dictionary<string, string?> { ["gateway:webSocket:maxConnections"] = "1", ["gateway:webSocket:handshakeTimeoutSeconds"] = "3" };
 
-        var unreachable = await Gateway(cap, "http://127.0.0.1:1/");
+        using var refusing = new RefusingEndpoint();
+        var unreachable = await Gateway(cap, refusing.Url);
         Assert.Equal(502, (await Refused(unreachable, "v1/ws/echo")).Status);
         Assert.Equal(502, (await Refused(unreachable, "v1/ws/echo")).Status);
 
@@ -837,6 +839,21 @@ public sealed class WebSocketTests : IAsyncLifetime
     }
 
     /// <summary>A caller that speaks the handshake by hand, for what ClientWebSocket hides.</summary>
+    /// <summary>
+    /// A port that refuses connections: bound, so nothing else can take it, and never listening. A fixed low
+    /// port is not enough, since some hosts (WSL mirrored networking) let a connect to one hang instead.
+    /// </summary>
+    private sealed class RefusingEndpoint : IDisposable
+    {
+        private readonly Socket _socket = new(AddressFamily.InterNetwork, SocketType.Stream, ProtocolType.Tcp);
+
+        public RefusingEndpoint() => _socket.Bind(new IPEndPoint(IPAddress.Loopback, 0));
+
+        public string Url => $"http://{_socket.LocalEndPoint}/";
+
+        public void Dispose() => _socket.Dispose();
+    }
+
     private sealed class RawCaller : IDisposable
     {
         public required TcpClient Client { get; init; }
