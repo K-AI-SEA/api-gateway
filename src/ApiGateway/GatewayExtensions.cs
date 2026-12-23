@@ -44,6 +44,9 @@ public static class GatewayExtensions
         });
         services.AddHttpContextAccessor();
         services.AddHttpClient();
+        // One client serves every caller of a downstream, so a cookie store would be shared between them.
+        services.ConfigureHttpClientDefaults(client =>
+            client.ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { UseCookies = false }));
         services.TryAddSingleton<IEndpointResolver, DnsEndpointResolver>();
         services.AddSingleton<EndpointDirectory>();
         services.AddHostedService<EndpointRefresher>();

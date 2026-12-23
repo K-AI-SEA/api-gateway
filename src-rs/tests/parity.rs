@@ -317,11 +317,7 @@ async fn outcomes(gateway: &Running, upstream: &Upstream) -> Vec<(String, Answer
     for (method, path, headers, body) in cases() {
         upstream.seen.lock().unwrap().clear();
         let answer = normalise(send(gateway.port, method, path, &headers, body).await);
-        let mut seen = std::mem::take(&mut *upstream.seen.lock().unwrap());
-        // Intended difference: only the C# gateway has a cookie store.
-        for headers in seen.iter_mut().filter_map(|r| r["headers"].as_array_mut()) {
-            headers.retain(|h| h != "cookie: s=1");
-        }
+        let seen = std::mem::take(&mut *upstream.seen.lock().unwrap());
         let seen = seen
             .into_iter()
             .map(|r| serde_json::from_str(&blank_handles(&r.to_string())).unwrap())
