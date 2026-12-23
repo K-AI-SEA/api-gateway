@@ -1,7 +1,9 @@
 # api-gateway in Rust
 
 A port of the gateway in [`../src`](../src) that reads the same route file, environment variables and headers.
-It is not published yet: the .NET image is still the one to run.
+It is published as [`bklooste/api-gateway-rs`](https://hub.docker.com/r/bklooste/api-gateway-rs), with the same version
+number as the .NET image built from the same commit. It has not yet carried real traffic: see the differences below
+before swapping it in.
 
 ## Build and test
 

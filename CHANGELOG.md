@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A Rust port of the gateway, published as `bklooste/api-gateway-rs` (amd64 and arm64). See `src-rs/README.md`.
 - Optional per-route `WebSocket` (`IdleTimeoutSeconds`, `MaxLifetimeSeconds`): a WebSocket handshake is passed through
   to the backend once the route's scope predicates pass, and bytes are then relayed both ways unread. A route without
   it still forwards a handshake as a plain GET, so no existing route changes. Load-time rules: an object, no
