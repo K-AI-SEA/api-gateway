@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- A backend that serves its OpenAPI document at `/openapi/v1.json` only (the ASP.NET Core default) is now in the merged
+  document: that path is read when `/swagger/v1/swagger.json` answers 404.
 - Rust port: a backend's OpenAPI document that cannot be read is logged with its status code, as a warning, and once
   until the outcome changes. It was an error without the status on every rebuild of the merged document.
 - The gateway no longer keeps a cookie store for downstream calls. A `Set-Cookie` from a downstream is not sent back

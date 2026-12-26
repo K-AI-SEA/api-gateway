@@ -221,7 +221,7 @@ the 2xx code behind a synchronous route.
 
 ### Merged OpenAPI document
 
-The gateway reads each proxied service's `swagger/v1/swagger.json`, whether it is OpenAPI 3.0, 3.1 or 3.2,
+The gateway reads each proxied service's `swagger/v1/swagger.json`, or `openapi/v1.json` when that answers 404, whether it is OpenAPI 3.0, 3.1 or 3.2,
 and serves the merged document at `/swagger/v1/swagger.json`. `gateway:openApi:outputVersion`
 (`DOTNET_gateway__openApi__outputVersion`) sets the version that document is emitted as:
 
