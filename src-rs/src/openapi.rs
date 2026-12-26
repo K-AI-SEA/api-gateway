@@ -1,8 +1,25 @@
 //! The downstream OpenAPI documents merged under the public paths.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use crate::routes::Route;
+
+/// The last failure of each endpoint's document.
+#[derive(Default)]
+pub struct Failures(HashMap<String, String>);
+
+impl Failures {
+    /// Records the outcome of a fetch, `None` for a success. True when it is not what the last fetch gave.
+    pub fn changed(&mut self, name: &str, error: Option<&String>) -> bool {
+        let last = match error {
+            Some(error) => self.0.insert(name.to_string(), error.clone()),
+            None => self.0.remove(name),
+        };
+        last.as_ref() != error
+    }
+}
 
 pub fn merge(downstream: impl IntoIterator<Item = Value>, routes: &[Route]) -> Value {
     let mut paths = Map::new();
@@ -90,5 +107,23 @@ fn relax_arrays(item: &mut Value) {
             relaxed.insert("explode".into(), json!(false));
             *parameter = Value::Object(relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failure_is_new_only_when_it_differs_from_the_last() {
+        let (missing, down) = ("status 404".to_string(), "unreachable".to_string());
+        let mut failures = Failures::default();
+        assert!(!failures.changed("a", None));
+        assert!(failures.changed("a", Some(&missing)));
+        assert!(!failures.changed("a", Some(&missing)));
+        assert!(failures.changed("b", Some(&missing)));
+        assert!(failures.changed("a", Some(&down)));
+        assert!(failures.changed("a", None));
+        assert!(!failures.changed("a", None));
     }
 }

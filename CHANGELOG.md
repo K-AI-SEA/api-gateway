@@ -19,6 +19,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Rust port: a backend's OpenAPI document that cannot be read is logged with its status code, as a warning, and once
+  until the outcome changes. It was an error without the status on every rebuild of the merged document.
 - The gateway no longer keeps a cookie store for downstream calls. A `Set-Cookie` from a downstream is not sent back
   on later requests; the caller's own `Cookie` header is forwarded as before.
 - A compressed downstream response keeps its `Content-Encoding` (and adds `Vary: Accept-Encoding`). The caller's
