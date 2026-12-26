@@ -28,6 +28,8 @@ use crate::routes::{self, Async, Route};
 use crate::{openapi, telemetry, url};
 
 const ROUTE_FILE_POLL: Duration = Duration::from_secs(4);
+/// Where a backend may serve its document: the second is read when the first answers 404.
+const OPENAPI_PATHS: [&str; 2] = ["swagger/v1/swagger.json", "openapi/v1.json"];
 const OPENAPI_CACHE: Duration = Duration::from_secs(60);
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(30);
 
@@ -180,16 +182,21 @@ impl Gateway {
         let limit = proxy::seconds(self.options.openapi_fetch_timeout_seconds);
         let fetches = sources.into_iter().map(|(name, base)| async move {
             let fetch = async {
-                let uri = url::join(base, "swagger/v1/swagger.json").ok_or("invalid URL".to_string())?;
-                let outgoing = Outgoing {
-                    method: Method::GET,
-                    uri,
-                    headers: HeaderMap::new(),
-                    body: None,
+                let get = async |path| {
+                    let uri = url::join(base, path).ok_or("invalid URL".to_string())?;
+                    let outgoing = Outgoing {
+                        method: Method::GET,
+                        uri,
+                        headers: HeaderMap::new(),
+                        body: None,
+                    };
+                    let reply = proxy::send(&self.client, outgoing, limit).await;
+                    reply.map_err(|_| "unreachable".to_string())
                 };
-                let reply = proxy::send(&self.client, outgoing, limit)
-                    .await
-                    .map_err(|_| "unreachable".to_string())?;
+                let mut reply = get(OPENAPI_PATHS[0]).await?;
+                if reply.status() == StatusCode::NOT_FOUND {
+                    reply = get(OPENAPI_PATHS[1]).await?;
+                }
                 if !reply.status().is_success() {
                     return Err(format!("status {}", reply.status().as_u16()));
                 }

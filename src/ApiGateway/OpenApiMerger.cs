@@ -38,7 +38,7 @@ public class OpenApiMerger(Proxy proxy, IHttpContextAccessor httpContext, ILogge
                 var proxyClient = proxy.GetHttpClient(x.Key);
                 using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 fetchCts.CancelAfter(TimeSpan.FromSeconds(_options.OpenApiFetchTimeoutSeconds));
-                var json = await proxyClient.GetStringAsync("swagger/v1/swagger.json", fetchCts.Token);
+                var json = await GetDocumentAsync(proxyClient, fetchCts.Token);
                 return (x.Key, Downstream: await LoadDownstreamAsync(json, x.Value?.ToString(), logger));
             }
             catch (Exception ex)
@@ -69,6 +69,16 @@ public class OpenApiMerger(Proxy proxy, IHttpContextAccessor httpContext, ILogge
             scheme = "http";
         var url = $"{scheme}://{srv}/{httpReq.Headers["X-Forwarded-Prefix"]}";
         document.Servers.Add(new OpenApiServer { Url = url });
+    }
+
+    /// <summary>Reads <c>swagger/v1/swagger.json</c>, or <c>openapi/v1.json</c> when that answers 404.</summary>
+    private static async Task<string> GetDocumentAsync(HttpClient client, CancellationToken cancellationToken)
+    {
+        using var response = await client.GetAsync("swagger/v1/swagger.json", cancellationToken);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            return await client.GetStringAsync("openapi/v1.json", cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(cancellationToken);
     }
 
     /// <summary>

@@ -112,6 +112,18 @@ async fn upstream_reply(mut request: Request<Incoming>, seen: Seen) -> Result<Re
             })
             .to_string(),
         ),
+        // A backend that serves its document at the other path only.
+        "/newer/swagger/v1/swagger.json" => reply(404, &[], ""),
+        "/newer/openapi/v1.json" => reply(
+            200,
+            &[json_type],
+            json!({
+                "openapi": "3.1.1", "info": { "title": "newer", "version": "1" },
+                "paths": { "/v1/inner/{id}": { "get": { "tags": ["Inner"], "responses": { "200": { "description": "ok" } } } } },
+                "components": { "schemas": { "Inner": { "type": "object" } } }
+            })
+            .to_string(),
+        ),
         _ => reply(200, &[json_type], record.to_string()),
     })
 }
@@ -155,7 +167,7 @@ fn routes(upstream: &Upstream) -> Value {
         out
     };
     json!({
-        "EndPoints": { "up": base, "cache": base, "translate": base, "scheduler": base, "down": format!("http://127.0.0.1:{}/", upstream.refusing.1) },
+        "EndPoints": { "newer": format!("http://127.0.0.1:{}/newer/", upstream.port), "up": base, "cache": base, "translate": base, "scheduler": base, "down": format!("http://127.0.0.1:{}/", upstream.refusing.1) },
         "proxyConfig": [
             route("v1/open", "v1/open", json!({})),
             route("v1/pets", "v1/pets", json!({})),
@@ -177,6 +189,7 @@ fn routes(upstream: &Upstream) -> Value {
             route("v1/ws", "ws", json!({ "AnyScopesPredicate": ["a"], "WebSocket": {} })),
             route("v1/job", "v1/job", json!({ "AnyScopesPredicate": ["a"], "Async": {} })),
             route("v1/job2", "v1/job2", json!({ "AnyScopesPredicate": ["a"], "Async": { "TimeoutSeconds": 7, "ResultTtlSeconds": 60, "MaxWaitSeconds": 3 } })),
+            { "ProxyName": "newer", "ApiUrl": "v1/outer/{id}", "ProxyUrl": "v1/inner/{id}" },
             { "ProxyName": "down", "ApiUrl": "v1/down", "ProxyUrl": "v1/down" },
         ]
     })
@@ -452,6 +465,8 @@ async fn openapi_documents_are_merged_under_public_paths() {
     assert_eq!((parameter["explode"].as_bool(), parameter.get("required")), (Some(false), None));
     assert_eq!(document["paths"]["/v1/pets"]["get"]["tags"], json!(["Pets"]));
     assert!(document["components"]["schemas"]["Pet"].is_object());
+    assert_eq!(document["paths"]["/v1/outer/{id}"]["get"]["tags"], json!(["Outer"]));
+    assert!(document["components"]["schemas"]["Inner"].is_object());
 }
 
 async fn handshake(port: u16, scopes: &str) -> (TcpStream, String) {
