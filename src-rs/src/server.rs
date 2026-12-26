@@ -45,6 +45,8 @@ pub struct Gateway {
     env: Vec<(String, String)>,
     route_file: PathBuf,
     openapi: Mutex<Option<(Instant, Value)>>,
+    /// Why each endpoint's document could not be read, so an unchanged failure is logged once.
+    openapi_failures: Mutex<openapi::Failures>,
 }
 
 enum RouteFile {
@@ -109,6 +111,7 @@ impl Gateway {
             client: client().map_err(|e| format!("TLS roots: {e}"))?,
             table: ArcSwap::from_pointee(Table { routes, endpoints }),
             openapi: Mutex::new(None),
+            openapi_failures: Mutex::default(),
             options,
             stopping,
             env,
@@ -177,27 +180,42 @@ impl Gateway {
         let limit = proxy::seconds(self.options.openapi_fetch_timeout_seconds);
         let fetches = sources.into_iter().map(|(name, base)| async move {
             let fetch = async {
-                let uri = url::join(base, "swagger/v1/swagger.json").ok_or("invalid URL")?;
+                let uri = url::join(base, "swagger/v1/swagger.json").ok_or("invalid URL".to_string())?;
                 let outgoing = Outgoing {
                     method: Method::GET,
                     uri,
                     headers: HeaderMap::new(),
                     body: None,
                 };
-                let reply = proxy::send(&self.client, outgoing, limit).await.map_err(|_| "unreachable")?;
+                let reply = proxy::send(&self.client, outgoing, limit)
+                    .await
+                    .map_err(|_| "unreachable".to_string())?;
                 if !reply.status().is_success() {
-                    return Err("not a success status");
+                    return Err(format!("status {}", reply.status().as_u16()));
                 }
-                let body = proxy::read_decoded(reply).await.map_err(|_| "body not read")?;
-                serde_json::from_slice::<Value>(&body).map_err(|_| "not JSON")
+                let body = proxy::read_decoded(reply).await.map_err(|_| "body not read".to_string())?;
+                serde_json::from_slice::<Value>(&body).map_err(|_| "not JSON".to_string())
             };
-            let result = tokio::time::timeout(limit, fetch).await.unwrap_or(Err("timed out"));
-            result
-                .map_err(|error| tracing::error!("Error getting OpenAPI document from {name}: {error}"))
-                .ok()
+            let result = tokio::time::timeout(limit, fetch).await;
+            (name, result.unwrap_or_else(|_| Err("timed out".to_string())))
         });
-        let documents = futures_util::future::join_all(fetches).await;
-        let merged = openapi::merge(documents.into_iter().flatten(), &table.routes);
+        let results = futures_util::future::join_all(fetches).await;
+        let mut failures = self.openapi_failures.lock().await;
+        let mut documents = Vec::new();
+        for (name, result) in results {
+            let changed = failures.changed(name, result.as_ref().err());
+            match result {
+                Ok(document) => {
+                    if changed {
+                        tracing::info!("OpenAPI document from {name} is available again");
+                    }
+                    documents.push(document);
+                }
+                Err(error) if changed => tracing::warn!("Error getting OpenAPI document from {name}: {error}"),
+                Err(_) => {}
+            }
+        }
+        let merged = openapi::merge(documents, &table.routes);
         *cached = Some((Instant::now(), merged.clone()));
         merged
     }
